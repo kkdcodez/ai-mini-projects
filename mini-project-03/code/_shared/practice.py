@@ -1,10 +1,11 @@
-"""공통 입출력과 자체 점검. 전략, 개선 가설, 후보와 도입 판단은 작성자가 결정한다."""
+"""은행 고객 문의 분류 모델의 데이터 검수, 실험 실행, CP별 검증과 결과 기록."""
 
 import fcntl
 import math
 import json
 from zipfile import ZipFile
 from collections import Counter
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
 
@@ -35,6 +36,22 @@ from plan import (
 from report import describe
 
 
+@contextmanager
+def checkpoint_messages():
+    """공용 모듈의 SFT 반환값과 독립 테스트 관련 안내에 노트북의 CP 번호를 표시한다."""
+    try:
+        yield
+    except ValueError as exc:
+        message = str(exc)
+        if message.endswith("의 반환값을 확인하세요."):
+            raise ValueError(
+                "CP 3-3 · encode_one은 head, full, labels를 키로 갖는 딕셔너리를 반환해야 합니다."
+            ) from None
+        if message.endswith("에서 독립 테스트를 실행한 뒤 제출하세요."):
+            raise ValueError("CP 6-3에서 독립 테스트를 완료한 뒤 CP 6-4를 실행하세요.") from None
+        raise
+
+
 def ready(n, *values):
     """빈칸이 남아 있으면 GPU를 사용하기 전에 위치를 알려준다."""
 
@@ -49,7 +66,7 @@ def ready(n, *values):
             return any(empty(x) for x in v)
         return False
 
-    require(not any(empty(v) for v in values), f"{n}의 빈칸을 작성한 후 이 셀을 다시 실행하세요.")
+    require(not any(empty(v) for v in values), f"{n} · 빈칸을 채운 뒤 해당 코드 셀과 검증 셀을 순서대로 다시 실행하세요.")
 
 
 def begin():
@@ -83,19 +100,19 @@ def review(pool, decisions):
     p = {r["id"]: dict(r) for r in pool}
     require(
         isinstance(decisions, dict) and decisions,
-        "검토한 ID와 근거를 남기세요. 모두 유지해도 됩니다.",
+        "CP 3-1 · 검토한 ID와 근거를 남기세요. 모두 유지해도 됩니다.",
     )
     audit = []
     for uid, item in decisions.items():
         require(
             uid in p and isinstance(item, (list, tuple)) and len(item) == 2,
-            f"검수 ID와 형식을 확인하세요. {uid}",
+            f"CP 3-1 · 검수 ID와 형식을 확인하세요. {uid}",
         )
         change, why = item
-        ready("검수", change, why)
+        ready("CP 3-1", change, why)
         require(
             change in (*LABELS, "keep", "drop"),
-            "검수 결과는 keep, drop 또는 업무 레이블을 사용하세요.",
+            "CP 3-1 · 검수 결과는 keep, drop 또는 업무 레이블을 사용하세요.",
         )
         audit.append(dict(**p[uid], decision=change, reason=why))
         if change == "drop":
@@ -115,33 +132,34 @@ def training(sample, pool, val):
 
 
 def check_prompt(fn):
-    ready("직접 작성 1", fn)
+    ready("CP 2-1", fn)
     for q in ["Can I use my card?", "지난달 거래를 확인하고 싶습니다."]:
         msgs = fn(q)
         require(
             isinstance(msgs, list)
             and len(msgs) == 2
             and [x["role"] for x in msgs] == ["system", "user"],
-            "system과 user 메시지를 순서대로 구성하세요.",
+            "CP 2-1 · system과 user 메시지를 순서대로 구성하세요.",
         )
         s = msgs[0]["content"]
         require(
             isinstance(s, str) and s.strip() and msgs[1]["content"] == q,
-            "지시문에는 업무 기준을, user에는 문의 원문만 넣으세요.",
+            "CP 2-1 · 지시문에는 업무 기준을, user에는 문의 원문만 넣으세요.",
         )
         require(
             all(label in s for label in LABELS) and "label" in s and "json" in s.lower(),
-            "지시문에 네 레이블과 JSON 필드 label을 포함하세요.",
+            "CP 2-1 · 지시문에 네 레이블과 JSON 필드 label을 포함하세요.",
         )
-    print("메시지 구조 확인 완료")
+    print("CP 2-1 · 메시지 구조 확인 완료")
 
 
 def check_metrics(decode, metrics):
-    ready("직접 작성 2~3", decode, metrics)
+    ready("CP 2-2", decode)
+    ready("CP 2-3", metrics)
     check.grading(decode, metrics)
     require(
         decode('{"label":"security","origin":"bank"}') == "invalid",
-        "허용되지 않은 키를 확인하세요.",
+        "CP 2-2 · 허용되지 않은 키를 확인하세요.",
     )
     fake = [
         dict(id=str(i), gold=g, pred=p)
@@ -165,9 +183,9 @@ def check_metrics(decode, metrics):
         and s["general_correct"] == 1
         and s["missed"] == 1
         and s["false_security"] == 2,
-        "정답, 보안 누락, 오경보를 다시 집계하세요.",
+        "CP 2-3 · 정답, 보안 누락, 오경보를 다시 집계하세요.",
     )
-    print("추가 경계 사례 점검 완료")
+    print("CP 2-3 · 보안 누락, 오경보, 일반 문의 정확도 검증 완료")
 
 
 def assert_metrics(m):
@@ -178,7 +196,7 @@ def assert_metrics(m):
         ("general_pct", m["general_correct"], m["general_n"]),
     ]:
         require(
-            math.isclose(m[key], 100 * a / n, rel_tol=1e-9), f"{key}의 분모와 반올림을 확인하세요."
+            math.isclose(m[key], 100 * a / n, rel_tol=1e-9), f"CP 2-3 · {key}의 분모와 반올림을 확인하세요."
         )
     return m
 
@@ -200,19 +218,20 @@ def examples(name, val, *, gold="", pred="", limit=5, errors_only=True):
 
 
 def check_mask(api, sample):
-    ready("직접 작성 5", api.encode_one)
+    ready("CP 3-3", api.encode_one)
     tok = t.tokenizer(t.snapshot(False))
     examples = [
         dict(id=f"toy{i}", text="A short inquiry." + " Please help." * i, label=x)
         for i, x in enumerate(LABELS)
     ]
-    encoded = t.encode(tok, examples + sample[:4], api.prompt, api.encode_one)
+    with checkpoint_messages():
+        encoded = t.encode(tok, examples + sample[:4], api.prompt, api.encode_one)
     t.peek(tok, encoded)
-    print("학습 경계·정답 복원·패딩 확인 완료")
+    print("CP 3-3 · 학습 경계·정답 복원·패딩 확인 완료")
 
 
 def check_trace(fn):
-    ready("직접 작성 7", fn)
+    ready("CP 4-1", fn)
     cases = [
         ("security", "invalid", "security"),
         ("transaction", "security", "card"),
@@ -225,7 +244,7 @@ def check_trace(fn):
     a = [dict(id=str(i), gold=g, pred=p) for i, (g, p, _) in enumerate(cases)]
     b = [dict(id=str(i), gold=g, pred=q) for i, (g, _, q) in enumerate(cases)][::-1]
     check.compare_sets(a, b, fn(a, b))
-    print("ID 순서가 다른 문항과 무효 응답에 대한 점검 완료")
+    print("CP 4-1 · ID 순서가 다른 문항과 무효 응답에 대한 점검 완료")
 
 
 def show(items):
@@ -238,7 +257,7 @@ def show(items):
 
 
 def choose(items, name):
-    require(name in [r["name"] for r in items], "표에 나온 후보 이름을 그대로 적으세요.")
+    require(name in [r["name"] for r in items], "검증 결과표에 표시된 후보 이름을 그대로 입력하세요.")
     return deepcopy(next(r for r in items if r["name"] == name))
 
 
@@ -263,7 +282,8 @@ def run(name, config, sample, val, api):
     t.clean()
     failed = False
     try:
-        data = t.fit(name, deepcopy(config), deepcopy(sample), val, api)
+        with checkpoint_messages():
+            data = t.fit(name, deepcopy(config), deepcopy(sample), val, api)
     except torch.cuda.OutOfMemoryError:
         failed = True
     t.clean()
@@ -293,26 +313,27 @@ def change_summary(before, after, c1, c2):
 
 
 def register(train1, train2, cfg1, cfg2, first_name, ep2, hypothesis, success, controls, distilled):
-    ready("개선 계획", first_name, ep2, hypothesis, success, controls)
+    ready("CP 4-2", first_name)
+    ready("CP 5-2", ep2, hypothesis, success, controls)
     check.config(cfg2)
     check.training(train2, load("candidates"), load("val"))
-    require(type(ep2) is int and 1 <= ep2 <= cfg2["epochs"], "2차에서 비교할 에폭을 확인하세요.")
+    require(type(ep2) is int and 1 <= ep2 <= cfg2["epochs"], "CP 5-2 · 2차에서 비교할 에폭을 확인하세요.")
     reference = read(OUT / "configs/R1.json")
     require(
         cfg1 == reference["config"] and digest(train1) == reference["train_digest"],
-        "1차 데이터나 설정이 바뀌었습니다. 복사본에 2차 조건을 적용하세요.",
+        "CP 5-3 · 1차 데이터나 설정이 바뀌었습니다. 복사본에 2차 조건을 적용하세요.",
     )
-    require(cfg1["seed"] == cfg2["seed"], "비교하는 두 실험은 같은 시드로 시작하세요.")
-    require(first_name in [x["name"] for x in read(OUT / "runs/R1.json")], "1차 기준을 확인하세요.")
+    require(cfg1["seed"] == cfg2["seed"], "CP 5-3 · 비교하는 두 실험은 같은 시드로 시작하세요.")
+    require(first_name in [x["name"] for x in read(OUT / "runs/R1.json")], "CP 4-2 · 1차 기준을 확인하세요.")
     d, edits = change_summary(train1, train2, cfg1, cfg2)
     require(
         digest(train1) != digest(train2) or edits,
-        "학습 조건이 같습니다. 가설을 확인할 변경을 추가하세요.",
+        "CP 5-3 · 학습 조건이 같습니다. 가설을 확인할 변경을 추가하세요.",
     )
     if distilled:
         require(
             train2 == distill(train1, None, cached_only=True),
-            "증류 실험은 선택한 1차 문항의 교사 응답을 사용하세요.",
+            "CP 5-3 · 증류 실험은 선택한 1차 문항의 교사 응답을 사용하세요.",
         )
     if d["order_changed"] or d["relabeled"] or d["added"]:
         if edits:
@@ -334,10 +355,10 @@ def register(train1, train2, cfg1, cfg2, first_name, ep2, hypothesis, success, c
     if file.exists() and ((CK / "R2/latest.json").exists() or (OUT / "runs/R2.json").exists()):
         require(
             read(file) == info,
-            f"학습 전 고정한 개선 계획이 바뀌었습니다. {file}을 확인하세요.",
+            f"CP 5-2 · 학습 전 고정한 개선 계획이 바뀌었습니다. {file}을 확인하세요.",
         )
     save(file, info)
-    print("실험 전 가설과 비교 조건 기록 완료")
+    print("CP 5-3 · 실험 전 가설과 비교 조건 기록 완료")
     return info
 
 
@@ -353,7 +374,7 @@ def comparison(plan, first, second, val, trace):
 
 
 def distill(train, api, cached_only=False):
-    """선택 과제. 검증 문항은 입력으로 받지 않는다. 학습 응답을 만들 때도 정답을 전달하지 않는다."""
+    """CP 5-2. 응답 증류를 선택한 경우에만 학습 문항을 사용한다. 학습 응답을 만들 때도 정답을 전달하지 않는다."""
     check.training(train, load("candidates"), load("val"))
     folder = WORK / "teacher"
     out = folder / "responses.jsonl"
@@ -429,7 +450,7 @@ def replay_full(item, api, val):
     name = item["name"]
     run = name.split("_")[0]
     cfg = read(OUT / "configs" / f"{run}.json")["config"]
-    require(cfg["method"] == "full", "어댑터가 없습니다. 본인의 백업을 확인하세요.")
+    require(cfg["method"] == "full", "CP 6-2 · 어댑터가 없습니다. 백업 파일을 확인하세요.")
     pool = {r["id"]: r for r in load("candidates")}
     sample = [
         dict(pool[r["id"]], label=r["label"]) for r in rows(OUT / "selected" / f"{run}.jsonl")
@@ -441,7 +462,8 @@ def replay_full(item, api, val):
     print("경량 백업 · 선택한 Full FT 체크포인트를 동일 조건으로 재현합니다.")
     folder = t.snapshot(False)
     tok = t.tokenizer(folder)
-    data = t.encode(tok, sample, api.prompt, api.encode_one)
+    with checkpoint_messages():
+        data = t.encode(tok, sample, api.prompt, api.encode_one)
     require(
         read(OUT / "encoded" / f"{run}.json")["signature"]
         == digest([dict(id=r["id"], ids=r["full"]) for r in data]),
@@ -491,14 +513,14 @@ def replay_full(item, api, val):
 
 
 def final_once(choice, api, load_weights, val, reason, confirmed=False):
-    ready("후보 선정", reason)
-    require(confirmed is True, "후보와 선정 근거를 다시 확인한 뒤 확정하세요.")
+    ready("CP 6-1", reason)
+    require(confirmed is True, "CP 6-3 · 후보와 선정 근거를 확인한 뒤 CONFIRM을 True로 설정하세요.")
     WORK.mkdir(parents=True, exist_ok=True)
     with (WORK / "final.lock").open("a") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
         result = _predict(choice, api, load_weights, val, reason)
     t.clean()
-    print("검증과 독립 테스트 · 동일 후보 비교")
+    print("CP 6-3 · 동일 후보의 검증 결과와 독립 테스트 결과 비교")
     show([choice, result])
     print("행은 실제 업무, 열은 예측 업무입니다.")
     for key, r in result["confusion"].items():
@@ -523,7 +545,7 @@ def _predict(choice, api, loader, val, reason):
         lock = read(path)
         require(
             lock["name"] == name and lock["version"] == stamp() and lock["prompt_id"] == prompt_id,
-            "테스트 후보가 이미 고정되어 변경할 수 없습니다.",
+            "CP 6-3 · 테스트 후보가 이미 고정되어 변경할 수 없습니다.",
         )
         if score_file("final").is_file():
             m = read(score_file("final"))
@@ -554,7 +576,7 @@ def _predict(choice, api, loader, val, reason):
         model, _ = t.model_for(folder)
         tok = t.tokenizer(folder)
     else:
-        require(name.startswith(("R1_e", "R2_e")), "원본 또는 1·2차 학습 후보를 고르세요.")
+        require(name.startswith(("R1_e", "R2_e")), "CP 6-1 · 원본 또는 1·2차 학습 후보를 고르세요.")
         item = choose(read(OUT / "runs" / (name.split("_")[0] + ".json")), name)
         if not t.checkpoint_path(item).is_file():
             replay_full(item, api, val)
@@ -571,7 +593,7 @@ def _predict(choice, api, loader, val, reason):
                 k in params and torch.equal(params[k].detach().cpu(), v)
                 for k, v in expected.items()
             ),
-            "복원 가중치가 다릅니다. 직접 작성 9를 확인하세요.",
+            "CP 6-2 · 복원한 가중치와 저장된 가중치가 다릅니다. load_weights를 확인하세요.",
         )
         del params, expected
     if path.exists():
@@ -592,7 +614,7 @@ def _predict(choice, api, loader, val, reason):
     old = {x["id"]: x["pred"] for x in rows(pred_file(name))}
     require(
         all(api.decode(x["raw"]) == old[i] for i, x in verified.items()),
-        "검증 재생성 불일치. 아직 테스트를 열지 않았습니다.",
+        "CP 6-3 · 검증 재생성 불일치. 아직 테스트를 열지 않았습니다.",
     )
     if not path.exists():
         lock = dict(**entry, prompt_id=prompt_id, reason=reason, when=now())
@@ -648,6 +670,6 @@ def check_restore(loader):
             torch.equal(layer.weight, goal)
             and torch.equal(layer.bias, before)
             and not layer.training,
-            "복사된 값, 고정 파라미터, 평가 모드를 확인하세요.",
+            "CP 6-2 · 복사된 값, 고정 파라미터, 평가 모드를 확인하세요.",
         )
-        print("작은 모델의 복원 확인 완료")
+        print("CP 6-2 · 작은 모델의 복원 확인 완료")
